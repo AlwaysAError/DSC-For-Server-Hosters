@@ -13,7 +13,8 @@
     "weapons": false,
     "afk": false,
     "minigames": false,
-    "hacking": false
+    "hacking": false,
+    "botManager": false
   },
   "discord": {
     "webhook": "",
@@ -224,6 +225,9 @@
     "rapid": true,
     "spin": true,
     "hide": false
+  },
+  "botManager": {
+    "stopAllyFollow": true
   },
   "rankboard": {
     "statsView": "both"

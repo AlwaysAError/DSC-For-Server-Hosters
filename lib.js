@@ -23,6 +23,7 @@ const MARKERS = [
   "(function dscMiniGames",
   "(function dscWebAdmin",
   "(function dscKeepExp",
+  "(function dscBotManager",
 ];
 
 function matchBrace(src, openIndex) {
@@ -501,7 +502,60 @@ function assemblePlugins(settings, report) {
   if (on.weapons) chunks.push(patchWeapons(sliceIife(PLUGIN_BUNDLE, "dscWeaponBuilder"), settings));
   if (on.afk) chunks.push(patchAfk(sliceIife(PLUGIN_BUNDLE, "dscAntiAfk"), settings));
   if (on.minigames) chunks.push(patchGuess(sliceIife(PLUGIN_BUNDLE, "dscMiniGames"), settings));
+  if (on.botManager) chunks.push(botManagerChunk(settings));
   return chunks.filter(Boolean).join("\n\n") + "\n";
+}
+
+function botManagerChunk(settings) {
+  const stop = !(settings && settings.botManager && settings.botManager.stopAllyFollow === false);
+  const clan = JSON.stringify((settings && settings.bots && settings.bots.clanFormat) || "BOT {difficulty}");
+  return `(function dscBotManager(){
+  const STOP_ALLY_FOLLOW = ${stop ? "true" : "false"};
+  const CLAN_FORMAT = ${clan};
+  const SKILL_NAMES = { 1: "EASY", 2: "NORMAL", 3: "HARD", 4: "INSANE", 5: "GOD", 6: "RAGE" };
+  function skillName(v) {
+    if (typeof v === "string" && v.toLowerCase().trim() === "rage") v = 6;
+    let n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) n = 2;
+    n = Math.max(1, Math.min(6, Math.round(n)));
+    return SKILL_NAMES[n] || "NORMAL";
+  }
+  function clanFor(skill) {
+    return String(CLAN_FORMAT || "BOT {difficulty}").replace(/\\{difficulty\\}/gi, skillName(skill));
+  }
+  function stamp(p, skill) {
+    if (p && p.bBot) p.clan = clanFor(skill != null ? skill : p.botSkill);
+    return p;
+  }
+  const R = typeof dscResolve === "function" ? dscResolve() : null;
+  if (R && R.botFactory && typeof dscWrap === "function") {
+    dscWrap(R.botFactory, function (orig) {
+      return function (a) {
+        return stamp(orig.apply(this, arguments), a);
+      };
+    });
+  }
+  const GameClass = R && R.game;
+  if (GameClass && GameClass.prototype && GameClass.prototype.addPlayer) {
+    const _add = GameClass.prototype.addPlayer;
+    GameClass.prototype.addPlayer = function (player) {
+      if (player && player.bBot) stamp(player, player.botSkill);
+      const out = _add.apply(this, arguments);
+      if (out && out.bBot) stamp(out, out.botSkill);
+      return out;
+    };
+  }
+})();
+`;
+}
+
+function patchBotManager(src, settings) {
+  const on = !!(settings && settings.plugins && settings.plugins.botManager && settings.botManager && settings.botManager.stopAllyFollow !== false);
+  if (!on) return src;
+  const marker = 'crateType==="tacticalCrate");b&&this.moveTo(b[1].position,8,{distanceThreshold:50,interactionTarget:b[1]})';
+  const follow = 'else{let b=this.game.getPlayersOnTeam(0).filter(S=>!S.bBot);b.length&&this.moveTo(this.game.getObjectById(b[0].id)?.position,2,{distanceThreshold:200})}';
+  const glued = marker + "}" + follow;
+  return src.includes(glued) ? src.replace(glued, marker + "}") : src;
 }
 
 function findGameServer(gamePath) {
@@ -670,7 +724,7 @@ function buildInto(settings, fromGame) {
   if (!source) throw new Error("No server.cjs in the server folder or the game install.");
   const src = fs.readFileSync(source, "utf8");
   const report = scanServer(src);
-  const out = patchAdminAim(patchExpLock(stripPlugins(src).replace(/\s*$/, "\n"), settings), settings) + "\n" + assemblePlugins(settings, report);
+  const out = patchBotManager(patchAdminAim(patchExpLock(stripPlugins(src).replace(/\s*$/, "\n"), settings), settings), settings) + "\n" + assemblePlugins(settings, report);
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, "server.cjs");
   let backup = null;

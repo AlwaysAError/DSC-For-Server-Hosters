@@ -71,7 +71,7 @@
     .plug.on .state { color: #FDDA0D; }
     .afkact.on { border-color: #FDDA0D; color: #FDDA0D; }
     .tab.on { border-color: #FDDA0D; color: #E7AF23; }
-    #builderView[hidden], #docsView[hidden] { display: none !important; }
+    #builderView[hidden], #docsView[hidden], #configView[hidden] { display: none !important; }
     .docs { display: grid; gap: 6px; }
     .docs h1 { margin: 18px 0 0; color: #fff; font-size: 22px; font-weight: 700; letter-spacing: 0; text-transform: none; }
     .docs h1:first-child { margin-top: 0; }
@@ -126,6 +126,7 @@
   <div class="row">
     <button type="button" id="tabBuilder" class="tab on">Server Builder</button>
     <button type="button" id="tabDocs" class="tab">Documentation</button>
+    <button type="button" id="tabConfig" class="tab">Server Config Creator</button>
   </div>
   <div id="builderView">
   <div class="cols">
@@ -153,7 +154,6 @@
   </section>
   <section>
     <h2>Extensions</h2>
-    <label>Max Survival Mode's Bot Count<input id="MaxSurvivalBots" type="number" min="0" /></label>
     <label>Max Money<input id="maxMoney" type="number" min="0" /></label>
   </section>
   <section>
@@ -166,7 +166,9 @@
   <p id="status" class="log"></p>
   <footer>
     <p>This tool is not officially made by Justin/Wilkin Games. This tool is made by the DeadSwitch Combat community along with all provided plugins.</p>
-    <p>Main developer: MuliBovich</p>
+    <p>Main Developer: MuliBovich</p>
+    <p>Plugin Developer And Updater: CumBucket</p>
+    <p>Plugin Developer And Updater: Grok</p>
     <p>Official Source Code: <a href="https://github.com/AlwaysAError/DSC-For-Server-Hosters" target="_blank" rel="noopener noreferrer">https://github.com/AlwaysAError/DSC-For-Server-Hosters</a></p>
   </footer>
   </div>
@@ -221,6 +223,14 @@
     <label class="check"><input id="hackSpin" type="checkbox" /> Enable /spin</label>
     <label class="check"><input id="hackHide" type="checkbox" /> Hide commands?</label>
   </section>
+  <section id="botManagerBox" hidden>
+    <h2>Bot Manager</h2>
+    <p class="desc">Manage certain bot aspects that's normally not possible.</p>
+    <label class="check"><input id="stopAllyFollow" type="checkbox" /> Stop survival ally bot player following</label>
+    <p class="desc">Stops allied bots in any survival game mode from constantly following the player(s).</p>
+    <label>Clan format<input id="clanFormat" /></label>
+    <label>Max Survival Mode's Bot Count<input id="MaxSurvivalBots" type="number" min="0" /></label>
+  </section>
   <section id="matchBox" hidden>
     <h2>Match Board</h2>
     <p class="desc">Displays a live leaderboard of the active match on the server webpage.</p>
@@ -247,7 +257,6 @@
   <section id="botsBox" hidden>
     <h2>RAGE Bots</h2>
     <p class="desc">(CPU intensive > AMD Ryzen 5 or higher recommended) Adds a new bot difficulty called "RAGE". These bots are unrestricted meaning they can play better than most high-skilled player's.</p>
-    <label>Clan format<input id="clanFormat" /></label>
     <div class="nums">
       <label>Extra rage bots<input id="rageAutoSpawn" type="number" /></label>
       <label>Shown level<input id="rageLevel" type="number" /></label>
@@ -321,6 +330,15 @@
   </div>
   </div>
   <div id="docsView" class="docs" hidden></div>
+  <div id="configView" hidden>
+    <p class="desc">Builds the config.json that server.cjs loads from the MultiplayerServer folder. Put the file at MultiplayerServer/config.json and restart the server. Blank lists are left out so the server keeps its own default.</p>
+    <div id="configForm"></div>
+    <section>
+      <h2>config.json</h2>
+      <label>Preview<textarea id="configOut" readonly style="min-height:240px"></textarea></label>
+      <button type="button" class="primary" id="downloadConfig">Download config.json</button>
+    </section>
+  </div>
   </div>
 </main>
 <div id="weaponModal" class="modal" hidden>
@@ -398,9 +416,6 @@ This plugin require's that you either have the DeadSwitch Combat game installed 
 ``Deadswitch Combat\assets\images\game\objects``
 # RAGE Bots
 (CPU intensive > AMD Ryzen 5 or higher recommended) Adds a new bot difficulty called "RAGE". These bots are unrestricted meaning they can play better than most high-skilled player's.
-**Clan format**
-If your server has the setting enabled that shows a bots difficulty in it's clan tag slot then this field allows you to customize what is shown there.
-> BOT {difficulty} : variable {difficulty} shows the bots difficulty.
 **Extra rage bots**
 How many rage bots should spawn on top of how many normal bots you have already assigned to your server
 **Shown level**
@@ -445,6 +460,14 @@ Cheater cheater poopoo eater
 > Enable /rapidfire
 > Enable /spin
 > Hide commands? : hides these 4 commands from showing up in game chat.
+# Bot Manager
+Manage certain bot aspects that's normally not possible.
+> Stop survival ally bot player following : Stops allied bots in any survival game mode from constantly following the player(s).
+**Clan format**
+If your server has the setting enabled that shows a bots difficulty in it's clan tag slot then this field allows you to customize what is shown there.
+> BOT {difficulty} : variable {difficulty} shows the bots difficulty.
+**Max Survival Mode's Bot Count**
+How many ally bots a survival match is allowed to have.
 </script>
 <script>
 const pluginMeta = [
@@ -461,6 +484,7 @@ const pluginMeta = [
   ["afk", "Anti AFK", "Tackle AFK User's On Your Server"],
   ["minigames", "MiniGame's", "Fun MiniGame's For Your Server"],
   ["hacking", "Literally Hacking!", "Cheater cheater poopoo eater"],
+  ["botManager", "Bot Manager", "Manage certain bot aspects that's normally not possible."],
 ];
 let settings = null;
 
@@ -1453,6 +1477,9 @@ function paint() {
   setVal("hackRapid", hacking.rapid !== false);
   setVal("hackSpin", hacking.spin !== false);
   setVal("hackHide", !!hacking.hide);
+  document.getElementById("botManagerBox").hidden = !settings.plugins.botManager;
+  const botManager = settings.botManager || { stopAllyFollow: true };
+  setVal("stopAllyFollow", botManager.stopAllyFollow !== false);
   document.getElementById("chosenEmpty").hidden = Object.keys(settings.plugins).some((key) => settings.plugins[key]);
 }
 
@@ -1512,6 +1539,8 @@ function collect() {
   settings.hacking.rapid = checked("hackRapid");
   settings.hacking.spin = checked("hackSpin");
   settings.hacking.hide = checked("hackHide");
+  if (!settings.botManager) settings.botManager = { stopAllyFollow: true };
+  settings.botManager.stopAllyFollow = checked("stopAllyFollow");
   return settings;
 }
 
@@ -1620,7 +1649,7 @@ GUN_ROUNDS.forEach((round) => {
 
 fetch("/api/settings").then((r) => r.json()).then((s) => {
   settings = s;
-  settings.plugins = Object.assign({ discord:false, ranks:false, tips:false, webchat:false, match:false, rankboard:false, map:false, bots:false, commands:false, weapons:false, afk:false, minigames:false, hacking:false }, settings.plugins || {});
+  settings.plugins = Object.assign({ discord:false, ranks:false, tips:false, webchat:false, match:false, rankboard:false, map:false, bots:false, commands:false, weapons:false, afk:false, minigames:false, hacking:false, botManager:false }, settings.plugins || {});
   delete settings.plugins.stats;
   if (!settings.tips || !Array.isArray(settings.tips.tips)) settings.tips = { tips: [] };
   if (!settings.commands || !Array.isArray(settings.commands.commands)) settings.commands = { commands: [{ command: "/help", text: "" }] };
@@ -1629,6 +1658,7 @@ fetch("/api/settings").then((r) => r.json()).then((s) => {
   if (!settings.minigames || !settings.minigames.guess) settings.minigames = { delaySeconds: 60, guess: { enabled: true, max: 100, moneyEnabled: true, moneyModesOnly: true, moneyMin: 100, moneyMax: 1000, vehicleEnabled: false, vehicleId: "", npcEnabled: false, npcId: "", weaponEnabled: false, weapons: [] } };
   if (!Array.isArray(settings.minigames.guess.weapons)) settings.minigames.guess.weapons = [];
   if (!settings.hacking) settings.hacking = { psilent: true, nospread: true, rapid: true, spin: true, hide: false };
+  if (!settings.botManager) settings.botManager = { stopAllyFollow: true };
   if (!settings.webchat) settings.webchat = { chatCooldownMs: (settings.stats && settings.stats.chatCooldownMs) || 15000 };
   if (!settings.match) settings.match = { hidePlayers: false, hideBots: false };
   if (!settings.rankboard) settings.rankboard = { statsView: "both" };
@@ -1707,12 +1737,229 @@ function renderDocs() {
 function showView(name) {
   document.getElementById("builderView").hidden = name !== "builder";
   document.getElementById("docsView").hidden = name !== "docs";
+  document.getElementById("configView").hidden = name !== "config";
   document.getElementById("tabBuilder").className = "tab" + (name === "builder" ? " on" : "");
   document.getElementById("tabDocs").className = "tab" + (name === "docs" ? " on" : "");
+  document.getElementById("tabConfig").className = "tab" + (name === "config" ? " on" : "");
 }
 document.getElementById("tabBuilder").onclick = () => showView("builder");
 document.getElementById("tabDocs").onclick = () => showView("docs");
+document.getElementById("tabConfig").onclick = () => showView("config");
 renderDocs();
+initServerConfig();
+
+function initServerConfig() {
+  const MODES = [
+    ["deathmatch", "Deathmatch"],
+    ["team_deathmatch", "Team Deathmatch"],
+    ["capture_the_flag", "Capture the Flag"],
+    ["domination", "Domination"],
+    ["destruction", "Destruction"],
+    ["demolition", "Demolition"],
+    ["headquarters", "Headquarters"],
+    ["assassination", "Assassination"],
+    ["elimination", "Elimination"],
+    ["infected", "Infected"],
+    ["gun_game", "Gun Game"],
+    ["sticks_and_stones", "Sticks and Stones"],
+    ["survival", "Survival"],
+    ["zombie_survival", "Zombie Survival"],
+    ["chaos_survival", "Chaos Survival"],
+    ["stakeout_survival", "Stakeout Survival"],
+    ["frontline", "Frontline"],
+    ["hostage_rescue", "Hostage Rescue"],
+    ["sandbox", "Sandbox"],
+    ["battlezone", "Battlezone"]
+  ];
+  const DEFAULT_ON = new Set(["deathmatch","team_deathmatch","capture_the_flag","domination","destruction","demolition","headquarters","assassination","elimination","infected","gun_game","sticks_and_stones","survival","zombie_survival","chaos_survival","stakeout_survival"]);
+  const form = document.getElementById("configForm");
+  function section(title) {
+    const el = document.createElement("section");
+    const h = document.createElement("h2");
+    h.textContent = title;
+    el.appendChild(h);
+    form.appendChild(el);
+    return el;
+  }
+  function field(parent, label, id, type, value, hint) {
+    const lab = document.createElement("label");
+    lab.appendChild(document.createTextNode(label));
+    const input = document.createElement(type === "lines" ? "textarea" : "input");
+    input.id = id;
+    if (type === "lines") input.rows = 3;
+    else {
+      input.type = type;
+      if (type === "number") input.min = "0";
+    }
+    input.value = value == null ? "" : String(value);
+    lab.appendChild(input);
+    if (hint) {
+      const p = document.createElement("p");
+      p.className = "desc";
+      p.textContent = hint;
+      lab.appendChild(p);
+    }
+    parent.appendChild(lab);
+    return input;
+  }
+  function check(parent, label, id, on) {
+    const lab = document.createElement("label");
+    lab.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = id;
+    input.checked = !!on;
+    lab.appendChild(input);
+    lab.appendChild(document.createTextNode(" " + label));
+    parent.appendChild(lab);
+  }
+  const server = section("Server");
+  field(server, "Server name", "cfgName", "text", "Deadswitch Combat", "BBCode and emoji are allowed.");
+  field(server, "Host", "cfgHost", "text", "0.0.0.0");
+  field(server, "Port", "cfgPort", "number", 9200);
+  field(server, "URL for the server browser", "cfgUrl", "text", "", "Required for the server to show in the browser. Example: http://192.0.0.0:9200");
+  field(server, "Icon URL", "cfgIcon", "text", "");
+  field(server, "Max players", "cfgMaxPlayers", "number", 32);
+  field(server, "Tick rate", "cfgTick", "number", 60);
+  field(server, "Ping timeout (ms)", "cfgPingTimeout", "number", 10000);
+  field(server, "Ping interval (ms)", "cfgPingInterval", "number", 25000);
+  const access = section("Access");
+  check(access, "Require password", "cfgPassOn", false);
+  field(access, "Password", "cfgPass", "text", "");
+  check(access, "Private server (hidden from the server browser)", "cfgPrivate", false);
+  check(access, "Allow voting (/voteskip and /votekick)", "cfgVote", true);
+  field(access, "Max vote choices", "cfgVoteMax", "number", 3);
+  check(access, "Require players (match waits until someone joins)", "cfgRequirePlayers", false);
+  check(access, "Custom lobby", "cfgLobby", false);
+  check(access, "Multiple lobbies", "cfgMultiLobby", false);
+  check(access, "Tournament", "cfgTournament", false);
+  field(access, "Allowed clans, one per line", "cfgClans", "lines", "", "Leave blank to allow every clan.");
+  field(access, "Admins, one username or Steam ID per line", "cfgAdmins", "lines", "");
+  field(access, "Banned, one username or Steam ID per line", "cfgBanned", "lines", "");
+  field(access, "Server callsign", "cfgCallsign", "text", "");
+  const messages = section("Messages");
+  field(messages, "Welcome message", "cfgWelcome", "lines", "", "Variables: PLAYER-NAME, PLAYER-LEVEL, PLAYER-PRESTIGE, PLAYER-USERNAME, PLAYER-STEAM-ID. Blank uses the server default.");
+  field(messages, "Welcome dialog", "cfgDialog", "lines", "");
+  const match = section("Match");
+  field(match, "Bots", "cfgBots", "number", 12);
+  field(match, "Pre game timer (seconds)", "cfgPre", "number", 10);
+  field(match, "End game timer (seconds)", "cfgEnd", "number", 15);
+  field(match, "Merged maps (0 leaves this off)", "cfgMerge", "number", 0);
+  check(match, "Hardcore", "cfgHardcore", false);
+  check(match, "Night mode", "cfgNight", false);
+  check(match, "Spawn vehicles", "cfgVehicles", true);
+  check(match, "Friendly fire", "cfgFriendly", false);
+  check(match, "Reduce bandwidth", "cfgBandwidth", false);
+  const modeTitle = document.createElement("p");
+  modeTitle.className = "desc";
+  modeTitle.textContent = "Game modes";
+  match.appendChild(modeTitle);
+  const modeBox = document.createElement("div");
+  modeBox.className = "checks";
+  MODES.forEach(([id, label]) => {
+    const lab = document.createElement("label");
+    lab.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.mode = id;
+    input.checked = DEFAULT_ON.has(id);
+    lab.appendChild(input);
+    lab.appendChild(document.createTextNode(" " + label));
+    modeBox.appendChild(lab);
+  });
+  match.appendChild(modeBox);
+  field(match, "Ignored maps, one id per line", "cfgIgnore", "lines", "", "Blank keeps the server default ignore list.");
+  field(match, "Only these maps, one id per line", "cfgMaps", "lines", "", "Blank uses every loaded map except the ignored ones.");
+  field(match, "Banned weapons, one id per line", "cfgBanGuns", "lines", "");
+  field(match, "Banned attachments, one id per line", "cfgBanAttach", "lines", "");
+  const bots = section("Bots");
+  check(bots, "Show bot difficulty in the clan slot", "cfgShowDiff", false);
+  field(bots, "Bot clan tag", "cfgBotClan", "text", "", "Used when difficulty is not shown in the clan slot.");
+  field(bots, "Bot names, one per line", "cfgBotNames", "lines", "", "Blank lets the server make random names.");
+  const shut = section("Shutdown");
+  check(shut, "Kill server when no players", "cfgKillEmpty", false);
+  check(shut, "Kill server when the game ends", "cfgKillEnd", false);
+  check(shut, "Kill server when the game ends with no players", "cfgKillEndEmpty", false);
+  check(shut, "Disable stats", "cfgNoStats", false);
+  check(shut, "Disable seasonal events", "cfgNoSeason", false);
+  check(shut, "Disable special events", "cfgNoSpecial", false);
+
+  function val(id) { return document.getElementById(id).value; }
+  function num(id) { return Number(val(id)); }
+  function on(id) { return document.getElementById(id).checked; }
+  function list(id) { return val(id).split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean); }
+  function build() {
+    const modes = Array.from(modeBox.querySelectorAll("input")).filter((el) => el.checked).map((el) => el.dataset.mode);
+    const gameConfig = {
+      bots: num("cfgBots"),
+      preGameTimer: num("cfgPre"),
+      endGameTimer: num("cfgEnd"),
+      bHardcore: on("cfgHardcore"),
+      bNightMode: on("cfgNight"),
+      bSpawnVehicles: on("cfgVehicles"),
+      bLimitBandwidth: on("cfgBandwidth"),
+      gameModes: modes.map((id) => ({ id })),
+      settings: { bFriendlyFire: on("cfgFriendly") }
+    };
+    if (num("cfgMerge") > 0) gameConfig.mergeMaps = num("cfgMerge");
+    const ignoreMaps = list("cfgIgnore"), maps = list("cfgMaps"), bannedWeapons = list("cfgBanGuns"), bannedAttachments = list("cfgBanAttach");
+    if (ignoreMaps.length) gameConfig.ignoreMaps = ignoreMaps;
+    if (maps.length) gameConfig.maps = maps;
+    if (bannedWeapons.length) gameConfig.bannedWeapons = bannedWeapons;
+    if (bannedAttachments.length) gameConfig.bannedAttachments = bannedAttachments;
+    const config = {
+      name: val("cfgName"),
+      host: val("cfgHost") || "0.0.0.0",
+      port: num("cfgPort"),
+      url: val("cfgUrl"),
+      maxPlayers: num("cfgMaxPlayers"),
+      tickRate: num("cfgTick"),
+      pingTimeout: num("cfgPingTimeout"),
+      pingInterval: num("cfgPingInterval"),
+      bRequirePassword: on("cfgPassOn"),
+      password: on("cfgPassOn") ? val("cfgPass") : null,
+      bPrivate: on("cfgPrivate"),
+      bAllowVoting: on("cfgVote"),
+      maxVoteChoices: num("cfgVoteMax"),
+      bRequirePlayers: on("cfgRequirePlayers"),
+      bEnableLobby: on("cfgLobby"),
+      bMultiLobby: on("cfgMultiLobby"),
+      bTournament: on("cfgTournament"),
+      bDisableStats: on("cfgNoStats"),
+      bDisableSeasonalEvents: on("cfgNoSeason"),
+      bDisableSpecialEvents: on("cfgNoSpecial"),
+      bKillServerWhenNoPlayers: on("cfgKillEmpty"),
+      bKillServerWhenGameEnds: on("cfgKillEnd"),
+      bKillServerWhenGameEndsWithNoPlayers: on("cfgKillEndEmpty"),
+      bShowBotDifficulty: on("cfgShowDiff"),
+      gameConfig
+    };
+    if (val("cfgIcon").trim()) config.icon = val("cfgIcon").trim();
+    if (val("cfgWelcome").trim()) config.welcomeMessage = val("cfgWelcome");
+    if (val("cfgDialog").trim()) config.welcomeDialog = val("cfgDialog");
+    if (val("cfgCallsign").trim()) config.callsign = val("cfgCallsign").trim();
+    if (val("cfgBotClan").trim()) config.botClan = val("cfgBotClan").trim();
+    const clans = list("cfgClans"), admins = list("cfgAdmins"), banned = list("cfgBanned"), botNames = list("cfgBotNames");
+    if (clans.length) config.clans = clans;
+    if (admins.length) config.admins = admins;
+    if (banned.length) config.banned = banned;
+    if (botNames.length) config.botNames = botNames;
+    return config;
+  }
+  function refresh() { document.getElementById("configOut").value = JSON.stringify(build(), null, 2); }
+  form.addEventListener("input", refresh);
+  form.addEventListener("change", refresh);
+  document.getElementById("downloadConfig").onclick = () => {
+    const blob = new Blob([document.getElementById("configOut").value + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "config.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  refresh();
+}
 </script>
 
 </body>

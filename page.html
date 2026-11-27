@@ -184,9 +184,19 @@
     <label>Minimum gap (ms)<input id="minIntervalMs" type="number" /></label>
   </section>
   <section id="ranksBox" hidden>
-    <h2>Ranks</h2>
-    <p class="desc">A highly customizable plugin which allows you to give player's in your server(s) custom ranks and EXP gains for said ranks. Multiple server's can share the same rank stats file as long as they are on the same VPS.</p>
-    <label>Stats file<input id="statsFile" /></label>
+    <h2 id="ranksTitle">Custom Server Ranks System</h2>
+    <p class="desc" id="ranksDesc">A highly customizable plugin which allows you to give player's in your server(s) custom ranks and EXP gains for said ranks. Multiple server's can share the same rank stats file as long as they are on the same machine.</p>
+    <p class="desc" id="ranksBoth" hidden>Both rank plugins are on. The build uses 2.0 only, so EXP is not counted twice.</p>
+    <div id="ranksDbFields" hidden>
+      <label>Database URL<input id="databaseUrl" placeholder="postgres://user:password@host:5432/dsc" spellcheck="false" /></label>
+      <label class="check"><input id="dbSsl" type="checkbox" /> Use SSL</label>
+      <p class="desc">Turn SSL off for a normal PostgreSQL install on your own machine. Turn it on for a hosted database. The same URL goes on every game server.</p>
+      <div class="nums">
+        <label>Table<input id="dbTable" spellcheck="false" /></label>
+        <label>Refresh (seconds)<input id="dbPoll" type="number" min="2" /></label>
+      </div>
+    </div>
+    <label id="statsFileLabel">Stats file<input id="statsFile" /></label>
     <div class="nums">
       <label>Kill<input id="xpKill" type="number" /></label>
       <label>Assist<input id="xpAssist" type="number" /></label>
@@ -239,7 +249,7 @@
   </section>
   <section id="rankboardBox" hidden>
     <h2>Ranks Board</h2>
-    <p class="desc">Displays a custom leaderboard of either the ranks from the custom ranks plugin, a persons official DeadSwitch Combat account stats or both.</p>
+    <p class="desc">Displays a custom leaderboard of either the ranks from Custom Server Ranks System, a persons official DeadSwitch Combat account stats or both. The database version keeps this board updated from its local cache file.</p>
     <label>Stats shown
       <select id="statsView">
         <option value="custom">Only Custom Server Ranks</option>
@@ -369,8 +379,8 @@ Make's the plugin ignore a user's message if it's a command. Example > /god, /sp
 Make's the plugin ignore message's sent by the server like tool tips or error's
 **Minimum gap (ms)**
 This field is for the delay between each outputted message to a Discord webhook. Default is 400, 400 is recommended
-# Ranks
-A highly customizable plugin which allows you to give player's in your server(s) custom ranks and EXP gains for said ranks. Multiple server's can share the same rank stats file as long as they are on the same VPS.
+# Custom Server Ranks System
+A highly customizable plugin which allows you to give player's in your server(s) custom ranks and EXP gains for said ranks. Multiple server's can share the same rank stats file as long as they are on the same machine.
 **Stats file**
 This field is for the name of the stats file, the stats file contains data about the player's which play on your server like their kills, rank and EXP
 **Kill, Assist, Win, Death, Loss, Team Hit**
@@ -388,6 +398,18 @@ This field let's you create a message that is shown to everyone on the server wh
 **Ranks, one per line: min EXP then name**
 This field is where you create custom ranks and assign them the needed EXP.
 Example: 0 BEGINNER > EXPAmount Rank
+# Custom Server Ranks System 2.0
+The same ranks, EXP, /score and /top commands, stored in PostgreSQL. Every server with the same database URL reads and writes the same players, including servers on different machines. If both rank plugins are enabled, only 2.0 is built.
+**Database URL**
+Example: postgres://user:password@your-database-host:5432/dsc
+**SSL**
+Off for a normal PostgreSQL install on your own machine. On for a hosted database.
+**Table**
+Leave this as dsc_player_ranks unless you already picked a name.
+**Refresh (seconds)**
+How often each server pulls changes made by the other servers.
+**Local cache file**
+A copy of the database written on that machine so the Ranks Board can show it.
 # Timed Tooltips
 Tooltip 1 is sent after it's delay, then tooltip 2 after it's own delay. Nothing is sent while the server has no human player's.
 **Add tooltip**
@@ -405,10 +427,10 @@ Hide's all bots from the live match leaderboard
 # Ranks Board
 Displays a custom leaderboard of either the ranks from the custom ranks plugin, a persons official DeadSwitch Combat account stats or both.
 **Stats shown**
-Allows you to choose the stats shown on the all time leaderboard on your server's webpage (this plugin require's the ranks plugin if certain settings are used)
-1. Only Custom Server Ranks (require's the ranks plugin)
+Allows you to choose the stats shown on the all time leaderboard on your server's webpage (this plugin require's Custom Server Ranks System or 2.0 if certain settings are used)
+1. Only Custom Server Ranks (require's Custom Server Ranks System or 2.0)
 2. Only Official DSC Account Stats
-3. Both (require's the ranks plugin)
+3. Both (require's Custom Server Ranks System or 2.0)
 # Live Map
 (RAM and CPU intensive) Displays a live minimap on the server webpage that shows the active game map and player locations. You need to have DeadSwitch Combat installed on your server's VPS.
 **Game install folder**
@@ -472,7 +494,8 @@ How many ally bots a survival match is allowed to have.
 <script>
 const pluginMeta = [
   ["discord", "Game Chat To Discord", "In-game chat messages sent to a Discord webhook"],
-  ["ranks", "Ranks", "EXP, /score, shared stats file"],
+  ["ranks", "Custom Server Ranks System", "EXP, /score, shared stats file on one machine"],
+  ["ranks2", "Custom Server Ranks System 2.0", "Same ranks, shared through a PostgreSQL database"],
   ["tips", "Timed Tooltips", "Several chat tips, one after another"],
   ["webchat", "Website Chat", "Live chat on the server page"],
   ["match", "Match Board", "Live match leaderboard"],
@@ -1428,7 +1451,20 @@ function paint() {
   setVal("ragePerks", (bot.ragePerks || []).join(", "));
   setVal("rageNames", (bot.rageNames || []).join("\n"));
   document.getElementById("discordBox").hidden = !settings.plugins.discord;
-  document.getElementById("ranksBox").hidden = !settings.plugins.ranks;
+  document.getElementById("ranksBox").hidden = !(settings.plugins.ranks || settings.plugins.ranks2);
+  const dbOn = !!settings.plugins.ranks2;
+  document.getElementById("ranksDbFields").hidden = !dbOn;
+  document.getElementById("ranksBoth").hidden = !(dbOn && settings.plugins.ranks);
+  document.getElementById("ranksTitle").textContent = dbOn && !settings.plugins.ranks ? "Custom Server Ranks System 2.0" : "Custom Server Ranks System";
+  document.getElementById("ranksDesc").textContent = dbOn
+    ? "Player EXP and ranks are stored in PostgreSQL. Every server with the same database URL reads and writes the same players, including servers on different machines."
+    : "A highly customizable plugin which allows you to give player's in your server(s) custom ranks and EXP gains for said ranks. Multiple server's can share the same rank stats file as long as they are on the same machine.";
+  document.getElementById("statsFileLabel").firstChild.textContent = dbOn ? "Local cache file (for the ranks board on this machine)" : "Stats file";
+  const db = settings.ranks2 || { databaseUrl: "", table: "dsc_player_ranks", pollSeconds: 5, ssl: true };
+  setVal("databaseUrl", db.databaseUrl);
+  setVal("dbSsl", db.ssl !== false);
+  setVal("dbTable", db.table || "dsc_player_ranks");
+  setVal("dbPoll", db.pollSeconds || 5);
   document.getElementById("tipsBox").hidden = !settings.plugins.tips;
   document.getElementById("webchatBox").hidden = !settings.plugins.webchat;
   document.getElementById("matchBox").hidden = !settings.plugins.match;
@@ -1492,6 +1528,11 @@ function collect() {
   ["statsFile","displayMode","prefixFormat","levelUpMessage","demoteMessage"].forEach((k) => r[k] = val(k));
   ["xpKill","xpAssist","xpWin","xpDeath","xpLoss","xpTeamHit"].forEach((k) => r[k] = Number(val(k)));
   r.ranks = textToRanks(val("ranksText"));
+  if (!settings.ranks2) settings.ranks2 = { databaseUrl: "", table: "dsc_player_ranks", pollSeconds: 5, ssl: true };
+  settings.ranks2.databaseUrl = val("databaseUrl");
+  settings.ranks2.ssl = checked("dbSsl");
+  settings.ranks2.table = val("dbTable");
+  settings.ranks2.pollSeconds = Number(val("dbPoll")) || 5;
   settings.tips.tips = Array.from(document.querySelectorAll(".tiprow")).map((row) => ({
     message: row.querySelector(".tipmsg").value,
     delaySeconds: Number(row.querySelector(".tipdelay").value)

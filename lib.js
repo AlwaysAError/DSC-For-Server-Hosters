@@ -8,6 +8,7 @@ const MARKERS = [
   "DSC plugin binder",
   "(function dscChatToDiscord",
   "(function dscCustomLevels",
+  "(function dscCustomLevelsDb",
   "(function dscTooltips",
   "(function dscWebChat",
   "(function dscMatchBoard",
@@ -259,6 +260,27 @@ function patchRanks(block, settings) {
   });
 }
 
+function ranksDbChunk(settings) {
+  const r = settings.ranks || {};
+  const d = settings.ranks2 || {};
+  const table = /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(d.table || "").trim()) ? String(d.table).trim() : "dsc_player_ranks";
+  const cfg = {
+    statsFile: String(r.statsFile || "").trim() || "dsc_levels.json",
+    xpKill: r.xpKill, xpAssist: r.xpAssist, xpWin: r.xpWin, xpDeath: r.xpDeath, xpLoss: r.xpLoss, xpTeamHit: r.xpTeamHit,
+    teamHitCooldownMs: r.teamHitCooldownMs,
+    levelUpMessage: r.levelUpMessage, demoteMessage: r.demoteMessage,
+    displayMode: r.displayMode, prefixFormat: r.prefixFormat,
+    ranks: cleanRanks(r.ranks),
+    databaseUrl: String(d.databaseUrl || "").trim(),
+    table: table,
+    pollSeconds: Math.max(2, Math.min(120, Number(d.pollSeconds) || 5)),
+    ssl: d.ssl !== false,
+  };
+  const pg = fs.readFileSync(path.join(__dirname, "pg-wire.js"), "utf8");
+  const body = fs.readFileSync(path.join(__dirname, "ranks-db-body.txt"), "utf8");
+  return "(function dscCustomLevelsDb() {\nconst DEFAULT_CFG = " + JSON.stringify(cfg) + ";\n" + pg + "\n" + body + "\n})();\n";
+}
+
 function patchTips(block, settings) {
   const tips = ((settings.tips && settings.tips.tips) || [])
     .map((tip) => ({ message: String((tip && tip.message) || ""), delaySeconds: Math.max(1, Number(tip && tip.delaySeconds) || 60) }))
@@ -489,7 +511,8 @@ function assemblePlugins(settings, report) {
   chunks.push(sliceIife(PLUGIN_BUNDLE, "dscKeepExp"));
   const on = settings.plugins || {};
   if (on.discord) chunks.push(patchDiscord(sliceIife(PLUGIN_BUNDLE, "dscChatToDiscord"), settings));
-  if (on.ranks) chunks.push(patchRanks(sliceIife(PLUGIN_BUNDLE, "dscCustomLevels"), settings));
+  if (on.ranks && !on.ranks2) chunks.push(patchRanks(sliceIife(PLUGIN_BUNDLE, "dscCustomLevels"), settings));
+  if (on.ranks2) chunks.push(ranksDbChunk(settings));
   if (on.tips) chunks.push(patchTips(sliceIife(PLUGIN_BUNDLE, "dscTooltips"), settings));
   if (on.map) chunks.push(patchMinimap(sliceIife(PLUGIN_BUNDLE, "dscLiveMinimap"), settings));
   if (on.match) chunks.push(patchMatch(sliceIife(PLUGIN_BUNDLE, "dscMatchBoard"), settings));
@@ -553,9 +576,13 @@ function patchBotManager(src, settings) {
   const on = !!(settings && settings.plugins && settings.plugins.botManager && settings.botManager && settings.botManager.stopAllyFollow !== false);
   if (!on) return src;
   const marker = 'crateType==="tacticalCrate");b&&this.moveTo(b[1].position,8,{distanceThreshold:50,interactionTarget:b[1]})';
-  const follow = 'else{let b=this.game.getPlayersOnTeam(0).filter(S=>!S.bBot);b.length&&this.moveTo(this.game.getObjectById(b[0].id)?.position,2,{distanceThreshold:200})}';
-  const glued = marker + "}" + follow;
-  return src.includes(glued) ? src.replace(glued, marker + "}") : src;
+  const follow = /^\}else\{let b=this\.game\.getPlayersOnTeam\(0\)\.filter\(([A-Za-z_$][\w$]*)=>!\1\.bBot\);b\.length&&this\.moveTo\(this\.game\.getObjectById\(b\[0\]\.id\)\?\.position,2,\{distanceThreshold:200\}\)\}/;
+  const at = src.indexOf(marker);
+  if (at < 0) return src;
+  const tail = src.slice(at + marker.length);
+  const hit = follow.exec(tail);
+  if (!hit) return src;
+  return src.slice(0, at + marker.length) + "}" + tail.slice(hit[0].length);
 }
 
 function findGameServer(gamePath) {
@@ -639,12 +666,15 @@ function patchAdminAim(src, settings) {
   }
   const fireNew = 'for(var p=0;p<c;p++){let f=o,__silent=!1,__nospread=!1;if(e?.data){let __p=this.getPlayerById(e.id);if(!__p||!__p.bServerAdmin){e.data.bPSilent=!1}else{if(__p.bNoSpread||globalThis.__dscKeep?.[e.id]?.bNoSpread)__nospread=!0;if(__p.bPSilent){let __b=null,__d=1e15;for(let __m of this.gameState.objects.values())if(__m!==e&&(__m.type===4||__m.type===32)&&__m.data&&__m.data.health&&__m.getTeam()!=e.getTeam()){let __hy=__m.y-((__m.data.height||80)*.45);if(!this.hasLineOfSight(n||e.position,{x:__m.x,y:__hy}))continue;let __aim=e.data.pointer,__px=__aim==null?(n||e.position).x+Math.cos(o)*5000:__aim.x!=null?__aim.x:__aim[0],__py=__aim==null?(n||e.position).y+Math.sin(o)*5000:__aim.y!=null?__aim.y:__aim[1],__q=(__m.x-__px)*(__m.x-__px)+(__hy-__py)*(__hy-__py);__q<__d&&(__d=__q,__b=__m)}if(__b){f=Math.atan2(__b.y-((__b.data.height||80)*.45)-n.y,__b.x-n.x);__silent=!0}}}}if(!__silent&&!__nospread){if(i.accuracy>0)f+=g.ToRad(g.Random(-i.accuracy,i.accuracy));else if(e.data.bSliding)f+=g.ToRad(g.Random(-50,50)*.1);else if(e instanceof ee&&!e.data.bAiming&&i?.fireMode!=="burst"&&!e.hasPerk("perk_aim")){let S=20*(2-(i.mobility??1));f+=g.ToRad(g.Random(-S,S)*.1)}}';
   const fireOld = "for(var p=0;p<c;p++){let f=o,__silent=!1;if(e?.data?.bPSilent)";
-  const fireOrig = 'for(var p=0;p<c;p++){let f=o;if(i.accuracy>0)f+=g.ToRad(g.Random(-i.accuracy,i.accuracy));else if(e.data.bSliding)f+=g.ToRad(g.Random(-50,50)*.1);else if(e instanceof ee&&!e.data.bAiming&&i?.fireMode!=="burst"&&!e.hasPerk("perk_aim")){let S=20*(2-(i.mobility??1));f+=g.ToRad(g.Random(-S,S)*.1)}';
+  const fireOrig = /for\(var p=0;p<c;p\+\+\)\{let f=o;if\(i\.accuracy>0\)f\+=g\.ToRad\(g\.Random\(-i\.accuracy,i\.accuracy\)\);else if\(e\.data\.bSliding\)f\+=g\.ToRad\(g\.Random\(-50,50\)\*\.1\);else if\(e instanceof ([A-Za-z_$][\w$]*)&&!e\.data\.bAiming&&i\?\.fireMode!=="burst"&&!e\.hasPerk\("perk_aim"\)\)\{let ([A-Za-z_$][\w$]*)=20\*\(2-\(i\.mobility\?\?1\)\);f\+=g\.ToRad\(g\.Random\(-\2,\2\)\*\.1\)\}/;
   if (out.includes(fireOld)) {
     const a = out.indexOf(fireOld);
     const b = out.indexOf("if(r){", a);
     if (b > a) out = out.slice(0, a) + fireNew + out.slice(b);
-  } else if (!out.includes("__nospread")) once(fireOrig, fireNew);
+  } else if (!out.includes("__nospread")) {
+    const hit = fireOrig.exec(out);
+    if (hit) out = out.slice(0, hit.index) + fireNew.replace("e instanceof ee", "e instanceof " + hit[1]) + out.slice(hit.index + hit[0].length);
+  }
   once(
     "let __q=(__m.x-e.x)*(__m.x-e.x)+(__m.y-e.y)*(__m.y-e.y);__q<__d&&(__d=__q,__b=__m)",
     "let __aim=e.data.pointer,__px=__aim==null?(n||e.position).x+Math.cos(o)*5000:__aim.x!=null?__aim.x:__aim[0],__py=__aim==null?(n||e.position).y+Math.sin(o)*5000:__aim.y!=null?__aim.y:__aim[1],__q=(__m.x-__px)*(__m.x-__px)+(__hy-__py)*(__hy-__py);__q<__d&&(__d=__q,__b=__m)"
@@ -981,6 +1011,32 @@ function asStringList(value) {
         return [];
     return value.map((item) => String(item || "").trim()).filter(Boolean);
 }
+function applyRankCfg(block, next) {
+    const cfg = readLiteral(block, "const DEFAULT_CFG = ");
+    if (!cfg || typeof cfg !== "object") return null;
+    const row = cfg;
+    if (!next.ranks) return row;
+    if (typeof row.statsFile === "string" && row.statsFile.trim())
+        next.ranks.statsFile = row.statsFile.trim();
+    for (const key of ["xpKill", "xpAssist", "xpWin", "xpDeath", "xpLoss", "xpTeamHit", "teamHitCooldownMs"]) {
+        if (typeof row[key] === "number")
+            next.ranks[key] = row[key];
+    }
+    if (typeof row.levelUpMessage === "string")
+        next.ranks.levelUpMessage = row.levelUpMessage;
+    if (typeof row.demoteMessage === "string")
+        next.ranks.demoteMessage = row.demoteMessage;
+    if (row.displayMode === "clan" || row.displayMode === "name" || row.displayMode === "both")
+        next.ranks.displayMode = row.displayMode;
+    if (typeof row.prefixFormat === "string")
+        next.ranks.prefixFormat = row.prefixFormat;
+    if (Array.isArray(row.ranks)) {
+        next.ranks.ranks = row.ranks
+            .filter((rank) => rank && typeof rank === "object" && String(rank.name || "").trim())
+            .map((rank) => ({ minXp: Number(rank.minXp) || 0, name: String(rank.name).trim() }));
+    }
+    return row;
+}
 function importSettings(src, base) {
     if (!src || !src.includes("function") || src.length < 200) {
         return { settings: base, found: [], message: "", error: "That file does not look like server.cjs." };
@@ -988,7 +1044,7 @@ function importSettings(src, base) {
     const next = JSON.parse(JSON.stringify(base));
     next.serverDir = base.serverDir;
     const plugins = { ...next.plugins };
-    ["discord", "ranks", "tips", "webchat", "match", "rankboard", "map", "bots", "commands", "weapons", "afk", "minigames"].forEach((key) => {
+    ["discord", "ranks", "ranks2", "tips", "webchat", "match", "rankboard", "map", "bots", "commands", "weapons", "afk", "minigames"].forEach((key) => {
         plugins[key] = false;
     });
     const found = [];
@@ -1029,30 +1085,17 @@ function importSettings(src, base) {
         if (template != null)
             next.discord.messageTemplate = template;
     });
-    take("dscCustomLevels", "ranks", "Ranks", (block) => {
-        const cfg = readLiteral(block, "const DEFAULT_CFG = ");
-        if (!cfg || typeof cfg !== "object")
-            return;
-        const row = cfg;
-        if (typeof row.statsFile === "string" && row.statsFile.trim())
-            next.ranks.statsFile = row.statsFile.trim();
-        for (const key of ["xpKill", "xpAssist", "xpWin", "xpDeath", "xpLoss", "xpTeamHit", "teamHitCooldownMs"]) {
-            if (typeof row[key] === "number")
-                next.ranks[key] = row[key];
-        }
-        if (typeof row.levelUpMessage === "string")
-            next.ranks.levelUpMessage = row.levelUpMessage;
-        if (typeof row.demoteMessage === "string")
-            next.ranks.demoteMessage = row.demoteMessage;
-        if (row.displayMode === "clan" || row.displayMode === "name" || row.displayMode === "both")
-            next.ranks.displayMode = row.displayMode;
-        if (typeof row.prefixFormat === "string")
-            next.ranks.prefixFormat = row.prefixFormat;
-        if (Array.isArray(row.ranks)) {
-            next.ranks.ranks = row.ranks
-                .filter((rank) => rank && typeof rank === "object" && String(rank.name || "").trim())
-                .map((rank) => ({ minXp: Number(rank.minXp) || 0, name: String(rank.name).trim() }));
-        }
+    take("dscCustomLevels", "ranks", "Custom Server Ranks System", (block) => {
+        applyRankCfg(block, next);
+    });
+    take("dscCustomLevelsDb", "ranks2", "Custom Server Ranks System 2.0", (block) => {
+        const cfg = applyRankCfg(block, next);
+        if (!cfg) return;
+        next.ranks2 = next.ranks2 || { databaseUrl: "", table: "dsc_player_ranks", pollSeconds: 5, ssl: true };
+        if (typeof cfg.databaseUrl === "string") next.ranks2.databaseUrl = cfg.databaseUrl;
+        if (typeof cfg.table === "string" && cfg.table.trim()) next.ranks2.table = cfg.table.trim();
+        if (typeof cfg.pollSeconds === "number") next.ranks2.pollSeconds = cfg.pollSeconds;
+        if (typeof cfg.ssl === "boolean") next.ranks2.ssl = cfg.ssl;
     });
     take("dscTooltips", "tips", "Timed Tooltips", (block) => {
         const tips = readLiteral(block, "const TIPS = ");

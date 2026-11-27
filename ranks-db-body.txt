@@ -1,0 +1,334 @@
+// @ts-nocheck
+if (global.__dscLevelsDbLoaded) { console.warn("[RanksDB] Already loaded — remove the duplicate block."); return; }
+global.__dscLevelsDbLoaded = true;
+const CFG = DEFAULT_CFG;
+if (!CFG || !String(CFG.databaseUrl || "").trim()) { console.warn("[RanksDB] Database URL is empty — ranks database not started."); return; }
+const R = dscResolve();
+const GameClass = R.game || null;
+if (typeof GameClass !== "function") { console.warn("[RanksDB] Game class not found — ranks not loaded.", JSON.stringify(R.names)); return; }
+const fs = require("fs");
+const path = require("path");
+const TABLE = /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(CFG.table || "")) ? String(CFG.table) : "dsc_player_ranks";
+const POLL_MS = Math.max(2000, Math.min(120000, (Number(CFG.pollSeconds) || 5) * 1000));
+const NUMS = ["xp", "kills", "assists", "deaths", "wins", "losses", "teamHits", "games"];
+const teamHitCooldown = new Map();
+let prefixRe = /^\[\d+\]\s+/i;
+let client = null;
+let remote = {};
+let pending = {};
+let view = {};
+const dropKeys = new Set();
+let flushing = false;
+let ready = false;
+
+function rebuildPrefixRe() {
+    const names = (CFG.ranks || []).map((r) => String(r.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    prefixRe = new RegExp("^(?:\\[(?:#|\\s)?(?:" + names.concat("\\d+").join("|") + ")!?\\s?\\]|\\((?:" + names.concat("\\d+").join("|") + ")\\)|(?:" + names.concat("\\d+").join("|") + ")\\s\\|\\s)\\s*", "i");
+}
+function isRankName(s) { if (!s) return false; const u = String(s).toUpperCase(); return (CFG.ranks || []).some((r) => String(r.name).toUpperCase() === u); }
+function rankFromXp(xp) { const n = Math.max(0, xp || 0); let rank = CFG.ranks[0] || { minXp: 0, name: "BEGINNER" }; for (let i = 0; i < CFG.ranks.length; i++) if (n >= CFG.ranks[i].minXp) rank = CFG.ranks[i]; return rank; }
+function nextRank(xp) { const n = Math.max(0, xp || 0); for (let i = 0; i < CFG.ranks.length; i++) if (n < CFG.ranks[i].minXp) return CFG.ranks[i]; return null; }
+function rankIndex(name) { return CFG.ranks.findIndex((r) => r.name === name); }
+function playerKey(p) { if (!p || p.bBot) return null; return p.steamID || p.username || null; }
+function stripPrefix(name) { return String(name || "Player").replace(prefixRe, ""); }
+function format(tpl, vars) { return String(tpl || "").replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : "")); }
+function blank() { return { xp: 0, kills: 0, assists: 0, deaths: 0, wins: 0, losses: 0, teamHits: 0, games: 0, name: "", username: "", rank: (CFG.ranks[0] && CFG.ranks[0].name) || "BEGINNER" }; }
+function zeroDelta() { return { xp: 0, kills: 0, assists: 0, deaths: 0, wins: 0, losses: 0, teamHits: 0, games: 0, name: "", username: "" }; }
+function hasWork(d) { if (!d) return false; if (d.name || d.username) return true; return NUMS.some((k) => d[k]); }
+function snapshot(d) { const o = zeroDelta(); NUMS.forEach((k) => { o[k] = Number(d && d[k]) || 0; }); o.name = (d && d.name) || ""; o.username = (d && d.username) || ""; return o; }
+function subSent(cur, sent) {
+    const o = snapshot(cur);
+    NUMS.forEach((k) => { o[k] = (Number(cur && cur[k]) || 0) - (Number(sent && sent[k]) || 0); });
+    o.name = cur && sent && cur.name === sent.name ? "" : ((cur && cur.name) || "");
+    o.username = cur && sent && cur.username === sent.username ? "" : ((cur && cur.username) || "");
+    return o;
+}
+function fromRow(row) {
+    const rec = blank();
+    rec.xp = Number(row.xp) || 0; rec.kills = Number(row.kills) || 0; rec.assists = Number(row.assists) || 0; rec.deaths = Number(row.deaths) || 0;
+    rec.wins = Number(row.wins) || 0; rec.losses = Number(row.losses) || 0; rec.teamHits = Number(row.team_hits) || 0; rec.games = Number(row.games) || 0;
+    rec.name = row.name || ""; rec.username = row.username || ""; rec.rank = rankFromXp(rec.xp).name;
+    return rec;
+}
+function materialize(key) {
+    const base = remote[key] || blank();
+    const extra = pending[key] || zeroDelta();
+    const rec = blank();
+    rec.xp = Math.max(0, (Number(base.xp) || 0) + (Number(extra.xp) || 0));
+    NUMS.forEach((k) => { if (k !== "xp") rec[k] = (Number(base[k]) || 0) + (Number(extra[k]) || 0); });
+    rec.name = extra.name || base.name || "";
+    rec.username = extra.username || base.username || "";
+    rec.rank = rankFromXp(rec.xp).name;
+    view[key] = rec;
+    return rec;
+}
+function statsPath() {
+    const file = String(CFG.statsFile || "").trim() || "dsc_levels.json";
+    const abs = path.isAbsolute(file) ? file : path.resolve(__dirname, file);
+    global.__dscStatsFile = abs;
+    return abs;
+}
+function writeCache() {
+    try {
+        const dest = statsPath();
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const tmp = dest + ".tmp." + process.pid;
+        fs.writeFileSync(tmp, JSON.stringify(view, null, 2));
+        try { fs.renameSync(tmp, dest); } catch (_) { fs.copyFileSync(tmp, dest); try { fs.unlinkSync(tmp); } catch (e) {} }
+    } catch (e) { console.warn("[RanksDB] Cache write failed:", e.message); }
+}
+function readCacheFile() {
+    try { return JSON.parse(fs.readFileSync(statsPath(), "utf8") || "{}") || {}; } catch (_) { return {}; }
+}
+function sqlPlayer(key, d, absolute) {
+    const xp = sqlInt(d.xp), kills = sqlInt(d.kills), assists = sqlInt(d.assists), deaths = sqlInt(d.deaths), wins = sqlInt(d.wins), losses = sqlInt(d.losses), hits = sqlInt(d.teamHits), games = sqlInt(d.games);
+    const cols = "player_key, username, name, xp, kills, assists, deaths, wins, losses, team_hits, games, updated_at";
+    const vals = [sqlLiteral(String(key).slice(0, 160)), sqlLiteral(d.username || ""), sqlLiteral(d.name || ""), xp, kills, assists, deaths, wins, losses, hits, games, sqlInt(Date.now())].join(", ");
+    if (absolute) return "INSERT INTO " + TABLE + " (" + cols + ") VALUES (" + vals + ") ON CONFLICT (player_key) DO NOTHING";
+    return "INSERT INTO " + TABLE + " (" + cols + ") VALUES (" + vals + ") ON CONFLICT (player_key) DO UPDATE SET xp = GREATEST(0, " + TABLE + ".xp + EXCLUDED.xp), kills = " + TABLE + ".kills + EXCLUDED.kills, assists = " + TABLE + ".assists + EXCLUDED.assists, deaths = " + TABLE + ".deaths + EXCLUDED.deaths, wins = " + TABLE + ".wins + EXCLUDED.wins, losses = " + TABLE + ".losses + EXCLUDED.losses, team_hits = " + TABLE + ".team_hits + EXCLUDED.team_hits, games = " + TABLE + ".games + EXCLUDED.games, username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE " + TABLE + ".username END, name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE " + TABLE + ".name END, updated_at = EXCLUDED.updated_at RETURNING player_key, username, name, xp, kills, assists, deaths, wins, losses, team_hits, games";
+}
+function adoptRemote(rows) {
+    (rows || []).forEach((row) => { if (row && row.player_key) { remote[row.player_key] = fromRow(row); materialize(row.player_key); } });
+    writeCache();
+}
+async function pull() {
+    if (!client || flushing) return;
+    try { adoptRemote(await client.query("SELECT player_key, username, name, xp, kills, assists, deaths, wins, losses, team_hits, games FROM " + TABLE)); }
+    catch (e) { console.warn("[RanksDB] Refresh failed:", e.message); }
+}
+function scheduleFlush() { if (!flushing) { flushing = true; setTimeout(flushNow, 200); } }
+async function flushNow() {
+    try {
+        if (!client) return;
+        const keys = Object.keys(pending).filter((key) => hasWork(pending[key]));
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const sent = snapshot(pending[key]);
+            try {
+                const rows = await client.query(sqlPlayer(key, sent, false));
+                if (rows && rows[0]) remote[key] = fromRow(rows[0]);
+                const left = subSent(pending[key] || zeroDelta(), sent);
+                if (hasWork(left)) pending[key] = left; else delete pending[key];
+                materialize(key);
+            } catch (e) { console.warn("[RanksDB] Save failed:", e.message); break; }
+        }
+        const doomed = Array.from(dropKeys);
+        for (let i = 0; i < doomed.length; i++) {
+            try { await client.query("DELETE FROM " + TABLE + " WHERE player_key = " + sqlLiteral(doomed[i])); dropKeys.delete(doomed[i]); }
+            catch (e) { console.warn("[RanksDB] Key move failed:", e.message); break; }
+        }
+        writeCache();
+    } finally {
+        flushing = false;
+        if (Object.keys(pending).some((key) => hasWork(pending[key])) || dropKeys.size) scheduleFlush();
+    }
+}
+async function boot() {
+    client = createPgClient(String(CFG.databaseUrl).trim(), { ssl: CFG.ssl !== false });
+    await client.query("CREATE TABLE IF NOT EXISTS " + TABLE + " (player_key TEXT PRIMARY KEY, username TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', xp INTEGER NOT NULL DEFAULT 0, kills INTEGER NOT NULL DEFAULT 0, assists INTEGER NOT NULL DEFAULT 0, deaths INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, team_hits INTEGER NOT NULL DEFAULT 0, games INTEGER NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0)");
+    let rows = await client.query("SELECT player_key, username, name, xp, kills, assists, deaths, wins, losses, team_hits, games FROM " + TABLE);
+    if (!rows.length) {
+        const file = readCacheFile();
+        const keys = Object.keys(file);
+        for (let i = 0; i < keys.length; i++) {
+            const rec = file[keys[i]] || {};
+            await client.query(sqlPlayer(keys[i], { xp: rec.xp, kills: rec.kills, assists: rec.assists, deaths: rec.deaths, wins: rec.wins, losses: rec.losses, teamHits: rec.teamHits, games: rec.games, name: rec.name, username: rec.username }, true));
+        }
+        if (keys.length) rows = await client.query("SELECT player_key, username, name, xp, kills, assists, deaths, wins, losses, team_hits, games FROM " + TABLE);
+    }
+    adoptRemote(rows);
+    ready = true;
+    console.log("[RanksDB] Connected to " + client.config.host + ":" + client.config.port + "/" + client.config.database + " as " + client.config.user);
+    scheduleFlush();
+    setInterval(pull, POLL_MS);
+}
+if (!Array.isArray(CFG.ranks) || !CFG.ranks.length) CFG.ranks = [{ minXp: 0, name: "BEGINNER" }];
+CFG.ranks = CFG.ranks.slice().sort((a, b) => a.minXp - b.minXp);
+rebuildPrefixRe();
+statsPath();
+boot().catch((e) => console.warn("[RanksDB] Database connection failed:", e.message));
+
+function serverChat(message, lobbyId) {
+    if (!message) return;
+    const payload = { message, bServerMessage: true, bbCode: true, name: "Server", date: Date.now() };
+    if (lobbyId && R.lobbyChat) { dscGet(R.lobbyChat)(lobbyId, payload); return; }
+    if (R.worldChat) { dscGet(R.worldChat)(payload, true); return; }
+    const io = dscIo();
+    if (io) io.of("/").emit("chat", payload);
+}
+function claimKey(p) {
+    const sid = p.steamID, un = p.username, key = sid || un;
+    if (!key) return null;
+    if (sid && un && (remote[un] || pending[un]) && !remote[sid] && !pending[sid]) {
+        const moved = snapshot(remote[un] || blank());
+        NUMS.forEach((k) => { moved[k] = (Number(remote[un] && remote[un][k]) || 0) + (Number(pending[un] && pending[un][k]) || 0); });
+        moved.name = (pending[un] && pending[un].name) || (remote[un] && remote[un].name) || "";
+        moved.username = (pending[un] && pending[un].username) || (remote[un] && remote[un].username) || un;
+        delete remote[un]; delete pending[un]; delete view[un];
+        remote[sid] = blank();
+        pending[sid] = moved;
+        dropKeys.add(un);
+    }
+    if (!remote[key]) remote[key] = blank();
+    return key;
+}
+function getRecord(p) {
+    if (!p || p.bBot) return null;
+    const key = claimKey(p); if (!key) return null;
+    const extra = pending[key] || (pending[key] = zeroDelta());
+    if (p.name) extra.name = stripPrefix(p.name);
+    if (p.username) extra.username = p.username;
+    return materialize(key);
+}
+function applyRankToPlayer(p) {
+    if (!p || p.bBot || !playerKey(p)) return null;
+    const rec = getRecord(p); if (!rec) return null;
+    if (!p._baseName) p._baseName = stripPrefix(p.name);
+    if (p._baseClan == null && p.clan && !isRankName(p.clan)) p._baseClan = p.clan;
+    const mode = CFG.displayMode || "clan";
+    if (mode === "name" || mode === "both") p.name = format(CFG.prefixFormat || "({rank}) {name}", { rank: rec.rank, name: p._baseName, xp: rec.xp });
+    else p.name = p._baseName;
+    if (mode === "clan" || mode === "both") p.clan = rec.rank;
+    return rec;
+}
+function pushToClients(socket) {
+    if (!socket || !socket.data) return;
+    const d = socket.data, lobby = R.lobbyGet ? R.lobbyGet(d.lobbyId) : null;
+    const io = dscIo();
+    if (lobby && io) {
+        io.to(lobby.id).emit("playerUpdated", { id: d.id, name: d.name, clan: d.clan });
+        io.to(lobby.id).emit("lobbyUpdated", { players: lobby.players });
+    }
+    const game = lobby && lobby.game;
+    if (game) {
+        if (typeof game.getPlayerById === "function") { const gp = game.getPlayerById(d.id); if (gp) { gp.name = d.name; gp.clan = d.clan; } }
+        if (typeof game.onEvent === "function") game.onEvent({ eventId: 18, id: d.id, data: { name: d.name, clan: d.clan } }, true);
+    }
+}
+function applyPrefix(socket) {
+    if (!socket || !socket.data || socket.data.bBot) return;
+    if (!playerKey(socket.data)) return;
+    withDb(() => { applyRankToPlayer(socket.data); });
+    pushToClients(socket);
+}
+function withDb(fn) { const out = fn(); scheduleFlush(); writeCache(); return out; }
+function addStatsUnlocked(p, add, game) {
+    const key = claimKey(p); if (!key) return;
+    const prevRank = materialize(key).rank;
+    const extra = pending[key] || (pending[key] = zeroDelta());
+    if (add.kills) extra.kills += add.kills; if (add.assists) extra.assists += add.assists; if (add.deaths) extra.deaths += add.deaths;
+    if (add.wins) extra.wins += add.wins; if (add.losses) extra.losses += add.losses; if (add.teamHits) extra.teamHits += add.teamHits; if (add.games) extra.games += add.games;
+    let delta = add.xp != null ? add.xp : 0;
+    if (add.kills) delta += add.kills * CFG.xpKill; if (add.assists) delta += add.assists * CFG.xpAssist;
+    if (add.wins) delta += add.wins * CFG.xpWin; if (add.deaths) delta += add.deaths * CFG.xpDeath;
+    if (add.losses) delta += add.losses * CFG.xpLoss; if (add.teamHits) delta += add.teamHits * CFG.xpTeamHit;
+    extra.xp += delta;
+    const rec = materialize(key);
+    if (rec.rank !== prevRank) {
+        const who = stripPrefix(p.name), up = rankIndex(rec.rank) > rankIndex(prevRank);
+        const lobbyId = game && game.config && game.config.lobbyId;
+        serverChat(format(up ? CFG.levelUpMessage : CFG.demoteMessage, { player: who, rank: rec.rank, oldRank: prevRank, xp: rec.xp }), lobbyId);
+    }
+}
+function addStats(p, add, game) {
+    const socket = R.socketOf ? R.socketOf(p.id) : null;
+    withDb(() => { addStatsUnlocked(p, add, game); if (socket) applyRankToPlayer(socket.data); else applyRankToPlayer(p); });
+    if (socket) pushToClients(socket);
+}
+function scoreMessage(rec) {
+    const rank = rankFromXp(rec.xp), nxt = nextRank(rec.xp);
+    const nextLine = nxt ? "Next rank: [b]" + nxt.name + "[/b] at " + nxt.minXp + " EXP (" + (nxt.minXp - rec.xp) + " to go)" : "[b]Max rank[/b]";
+    return "[b]" + rank.name + "[/b]  —  " + rec.xp + " EXP\n" + nextLine + "\n\n[family=monospace]Kills      " + (rec.kills || 0) + "   (" + (CFG.xpKill >= 0 ? "+" : "") + CFG.xpKill + " EXP each)\nAssists    " + (rec.assists || 0) + "   (" + (CFG.xpAssist >= 0 ? "+" : "") + CFG.xpAssist + " EXP each)\nDeaths     " + (rec.deaths || 0) + "   (" + (CFG.xpDeath >= 0 ? "+" : "") + CFG.xpDeath + " EXP each)\nWins       " + (rec.wins || 0) + "   (" + (CFG.xpWin >= 0 ? "+" : "") + CFG.xpWin + " EXP each)\nLosses     " + (rec.losses || 0) + "   (" + (CFG.xpLoss >= 0 ? "+" : "") + CFG.xpLoss + " EXP each)\nTeam hits  " + (rec.teamHits || 0) + "   (" + (CFG.xpTeamHit >= 0 ? "+" : "") + CFG.xpTeamHit + " EXP each)[/family]";
+}
+function onGameEnded(game, data) {
+    if (!game || typeof game.getPlayers !== "function") return;
+    const players = game.getPlayers().filter((p) => p && !p.bBot && p.team !== -1);
+    withDb(() => {
+        for (const p of players) addStatsUnlocked(p, { games: 1 }, game);
+        if (!data || data.result === 2) return;
+        const winnerIds = new Set();
+        if (Array.isArray(data.winners) && data.winners.length) data.winners.forEach((id) => winnerIds.add(id));
+        else if (data.winningTeam != null && data.winningTeam >= 0) players.forEach((p) => { if (p.team === data.winningTeam) winnerIds.add(p.id); });
+        if (winnerIds.size) for (const p of players) { if (winnerIds.has(p.id)) addStatsUnlocked(p, { wins: 1 }, game); else addStatsUnlocked(p, { losses: 1 }, game); }
+    });
+    for (const p of players) { const socket = R.socketOf ? R.socketOf(p.id) : null; if (socket) { applyRankToPlayer(socket.data); pushToClients(socket); } }
+}
+const _addPlayer = GameClass.prototype.addPlayer;
+GameClass.prototype.addPlayer = function (player) {
+    try { withDb(() => applyRankToPlayer(player)); } catch (_) {}
+    const out = _addPlayer.apply(this, arguments);
+    try { const socket = player && R.socketOf ? R.socketOf(player.id) : null; if (socket) pushToClients(socket); } catch (_) {}
+    return out;
+};
+const _kill = GameClass.prototype.onPlayerKill;
+GameClass.prototype.onPlayerKill = function (killer, dmg, victim) {
+    let teamKill = false;
+    try { const vTeam = victim && typeof victim.getTeam === "function" ? victim.getTeam() : victim && victim.data && victim.data.team; teamKill = killer && vTeam != null && killer.team != null && vTeam === killer.team; } catch (_) {}
+    const ret = _kill.apply(this, arguments);
+    try { if (killer && !killer.bBot && !teamKill) addStats(killer, { kills: 1 }, this); } catch (e) { console.warn("[RanksDB]", e.message); }
+    return ret;
+};
+const _onEvent = GameClass.prototype.onEvent;
+GameClass.prototype.onEvent = function (evt) {
+    const ret = _onEvent.apply(this, arguments);
+    try {
+        if (evt && evt.eventId === 18 && evt.data) {
+            const p = this.getPlayerById(evt.id);
+            if (p && !p.bBot) { if (typeof evt.data.assists === "number") addStats(p, { assists: 1 }, this); if (typeof evt.data.deaths === "number") addStats(p, { deaths: 1 }, this); }
+        }
+    } catch (e) { console.warn("[RanksDB]", e.message); }
+    return ret;
+};
+const _dmg = GameClass.prototype.applyDamage;
+GameClass.prototype.applyDamage = function (victim, info, causer, instigator) {
+    const ret = _dmg.apply(this, arguments);
+    try {
+        if (!victim || !info || !(info.damage > 0) || info.weaponId === "fall") return ret;
+        const attacker = instigator || (causer && this.getPlayerById(causer.id));
+        if (!attacker || attacker.bBot) return ret;
+        const vPlayer = this.getPlayerById(victim.id);
+        if (vPlayer && vPlayer.id === attacker.id) return ret;
+        const vTeam = typeof victim.getTeam === "function" ? victim.getTeam() : victim.data && victim.data.team;
+        if (vTeam == null || attacker.team == null || vTeam !== attacker.team) return ret;
+        const key = attacker.id + ">" + victim.id, now = Date.now();
+        if (now - (teamHitCooldown.get(key) || 0) < CFG.teamHitCooldownMs) return ret;
+        teamHitCooldown.set(key, now); addStats(attacker, { teamHits: 1 }, this);
+    } catch (e) { console.warn("[RanksDB]", e.message); }
+    return ret;
+};
+const _cb = GameClass.prototype.triggerCallback;
+GameClass.prototype.triggerCallback = function (name, data) {
+    if (name === "gameEnded") try { onGameEnded(this, data); } catch (e) { console.warn("[RanksDB]", e.message); }
+    return _cb.apply(this, arguments);
+};
+function prefixFromArgs(args) {
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a && a.data && !a.data.bBot) { try { applyPrefix(a); } catch (_) {} }
+    }
+}
+const joinList = (R.joins && R.joins.length) ? R.joins : (R.join ? [R.join] : []);
+if (joinList.length) joinList.forEach((name) => dscWrap(name, (orig) => function () {
+    const args = arguments, self = this;
+    const after = (ret) => { prefixFromArgs(args); return ret; };
+    const ret = orig.apply(self, args);
+    if (ret && typeof ret.then === "function") return ret.then(after);
+    return after(ret);
+}));
+if (R.commands) dscWrap(R.commands, (orig) => function (socket, args) {
+    const cmd = args && args[0] && String(args[0]).toLowerCase();
+    if (cmd === "/score" || cmd === "/rank" || cmd === "/level") {
+        let rec; withDb(() => { rec = getRecord(socket.data) || blank(); });
+        if (R.dm) R.dm(socket, { bDirectMessage: true, bServerMessage: true, bbCode: true, message: scoreMessage(rec) }); return;
+    }
+    if (cmd === "/top") {
+        let rows; withDb(() => { rows = Object.values(view).sort((a, b) => (b.xp || 0) - (a.xp || 0)).slice(0, 10); });
+        let msg = "[b]Top ranks[/b][family=monospace]";
+        (rows || []).forEach((r, i) => { msg += "\n[" + (i + 1) + "] " + rankFromXp(r.xp).name + "  " + (r.username || r.name || "Player") + "  (" + (r.xp || 0) + " EXP)"; });
+        msg += "[/family]";
+        if (R.dm) R.dm(socket, { bDirectMessage: true, bServerMessage: true, bbCode: true, message: msg }); return;
+    }
+    return orig.apply(this, arguments);
+});
+console.log("[RanksDB] Custom ranks database enabled. Table:", TABLE);
+void ready;

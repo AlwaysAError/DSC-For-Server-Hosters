@@ -1,20 +1,21 @@
 {
-  "serverDir": "E:\\Steam\\steamapps\\common\\Deadswitch Combat Multiplayer Server",
+  "serverDir": "",
   "plugins": {
-    "discord": true,
-    "ranks": true,
-    "tips": true,
-    "webchat": true,
-    "match": true,
-    "rankboard": true,
-    "map": true,
-    "bots": true,
-    "commands": true,
-    "weapons": true,
-    "afk": true,
-    "minigames": true,
-    "hacking": true,
-    "botManager": true
+    "discord": false,
+    "ranks": false,
+    "ranks2": false,
+    "tips": false,
+    "webchat": false,
+    "match": false,
+    "rankboard": false,
+    "map": false,
+    "bots": false,
+    "commands": false,
+    "weapons": false,
+    "afk": false,
+    "minigames": false,
+    "hacking": false,
+    "botManager": false
   },
   "discord": {
     "webhook": "",
@@ -162,6 +163,12 @@
         "name": "IMPOSSIBLE"
       }
     ]
+  },
+  "ranks2": {
+    "databaseUrl": "",
+    "table": "dsc_player_ranks",
+    "pollSeconds": 5,
+    "ssl": true
   },
   "bots": {
     "clanFormat": "BOT {difficulty}",
